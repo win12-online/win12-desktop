@@ -2,23 +2,35 @@
 #
 # debian/rules for win12-desktop
 #
-# The Rust dependency graph is vendored into the upstream source tree at
-# tauri/src-tauri/vendor (it lives in the .orig.tar.*, NOT in Git). At build
-# time we point Cargo at that directory via a generated .cargo/config.toml
-# and force --offline so the build never touches crates.io. This is required
-# because Launchpad/PPA build daemons have no network access.
+# Two build modes, chosen automatically from the source tree itself:
 #
-# All Cargo artifacts (registry cache, target dir) are kept inside the crate
-# tree so nothing is written outside the package directory.
+#   vendored -- tauri/src-tauri/vendor exists and is non-empty.
+#     Cargo is pointed at that directory through a generated
+#     tauri/src-tauri/.cargo/config.toml and forced --offline, so the build
+#     never touches crates.io. scripts/export-orig-tarball.sh puts the tree
+#     there for PPA/Launchpad uploads (Launchpad buildds have no network; see
+#     debian/source/options -- vendor/ is part of the upstream source and is
+#     never committed to Git).
+#
+#   online -- no vendor tree.
+#     Plain `cargo build --locked`, resolving crates from crates.io. This is
+#     the mode used by builders that `git clone` the repository instead of
+#     unpacking a release tarball, most notably the ZGS apt-repository builder.
+#     ZGS has network access but no vendor tree, so the old unconditional
+#     --offline made every run abort with
+#       failed to read root of directory source: .../tauri/src-tauri/vendor
+#       No such file or directory (os error 2)
+#
+# Neither mode writes outside the package tree: CARGO_HOME and the target
+# directory both live inside the crate.
 
 # CARGO_HOME is kept inside the crate tree but OUTSIDE target/, so `cargo
 # clean` (which removes target/) never deletes Cargo's own state mid-run and
 # the registry/cache metadata stays in a stable, well-defined location.
 export CARGO_HOME = $(CURDIR)/tauri/src-tauri/.cargo-home
-export CARGO_NET_OFFLINE = true
 
 TAURI_DIR := tauri/src-tauri
-VENDOR_DIR := vendor
+VENDOR_DIR := $(TAURI_DIR)/vendor
 BINARY := win12-desktop
 APP_ID := io.github.win12_online.win12_desktop
 
@@ -29,24 +41,54 @@ APP_ID := io.github.win12_online.win12_desktop
 # so the default auto-detection targets are overridden explicitly.
 override_dh_auto_configure:
 
-override_dh_auto_build:
-	# Generate a crate-local Cargo config that redirects crates.io to the
-	# vendored directory. Using a path relative to the crate means this
-	# works regardless of the absolute build path on Launchpad.
-	# This is done here (not in override_dh_auto_configure) because debhelper
-	# may skip the configure phase for build systems it does not recognise,
-	# whereas the build phase always runs.
-	install -d $(TAURI_DIR)/.cargo
-	{ \
-	  echo '[source.crates-io]'; \
-	  echo 'replace-with = "vendored-sources"'; \
-	  echo; \
-	  echo '[source.vendored-sources]'; \
-	  echo 'directory = "$(VENDOR_DIR)"'; \
-	} > $(TAURI_DIR)/.cargo/config.toml
-	# cargo searches for .cargo/config.toml relative to the CWD, so change
-	# into the crate directory to ensure the vendor replacement is picked up.
-	cd $(TAURI_DIR) && cargo build --release --locked --offline
+# The web front end is a Git submodule (tauri/src, with the nested tauri/src/lang)
+# and Tauri embeds it at compile time. Release tarballs and PPA uploads ship it
+# expanded, but a plain `git clone` leaves both directories empty, and Tauri then
+# embeds an empty frontendDist: the package builds, installs and shows a blank
+# window. Fetch the submodules when this really is a Git work tree, then refuse
+# to build a package whose front end is missing.
+.PHONY: prepare-submodules
+prepare-submodules:
+	@incomplete=0; \
+	for d in tauri/src tauri/src/lang; do \
+	  [ -n "$$(ls -A $$d 2>/dev/null)" ] || incomplete=1; \
+	done; \
+	if [ $$incomplete -eq 1 ] && [ -f .gitmodules ] \
+	   && git rev-parse --git-dir >/dev/null 2>&1; then \
+	  echo "submodules are incomplete: fetching them recursively (network required)"; \
+	  git submodule update --init --recursive || \
+	    echo "warning: 'git submodule update' failed; see the error below" >&2; \
+	fi; \
+	for d in tauri/src tauri/src/lang; do \
+	  if [ -z "$$(ls -A $$d 2>/dev/null)" ]; then \
+	    echo "error: $$d is empty; the web front end would be embedded empty." >&2; \
+	    echo "       Run 'git submodule update --init --recursive', or build from" >&2; \
+	    echo "       the release tarball, which ships the submodules expanded." >&2; \
+	    exit 1; \
+	  fi; \
+	done
+
+override_dh_auto_build: prepare-submodules
+	@set -e; \
+	if [ -d "$(VENDOR_DIR)" ] && [ -n "$$(ls -A "$(VENDOR_DIR)" 2>/dev/null)" ]; then \
+	  echo "vendor tree found at $(VENDOR_DIR): building offline (hermetic)"; \
+	  install -d $(TAURI_DIR)/.cargo; \
+	  { \
+	    echo '[source.crates-io]'; \
+	    echo 'replace-with = "vendored-sources"'; \
+	    echo; \
+	    echo '[source.vendored-sources]'; \
+	    echo 'directory = "vendor"'; \
+	  } > $(TAURI_DIR)/.cargo/config.toml; \
+	  cd $(TAURI_DIR) && CARGO_NET_OFFLINE=true \
+	    cargo build --release --locked --offline; \
+	else \
+	  echo "no vendor tree at $(VENDOR_DIR): building online from crates.io"; \
+	  rm -f $(TAURI_DIR)/.cargo/config.toml; \
+	  rmdir $(TAURI_DIR)/.cargo 2>/dev/null || true; \
+	  cd $(TAURI_DIR) && CARGO_NET_OFFLINE=false \
+	    cargo build --release --locked; \
+	fi
 
 override_dh_auto_test:
 

@@ -349,19 +349,39 @@ jobs:
           }
           echo "changelog (manual): $srcpkg / $v / $d"
 
-      - name: Validate full offline build (Launchpad parity)
+      - name: Validate the vendor tree (Launchpad parity)
         # debuild -S does not compile, so vendoring errors would otherwise
-        # only appear on Launchpad. Run the exact build sequence here with a
-        # pristine CARGO_HOME and network forcibly disabled. The following
-        # debuild -S runs `clean`, which removes the produced target tree.
+        # only appear on Launchpad. debian/rules picks its Cargo mode from the
+        # tree: vendor/ present means --offline, absent means online. A PPA
+        # upload MUST ship vendor/ (Launchpad buildds have no network), so the
+        # original tarball is checked to contain it before building. The
+        # following debuild -S runs `clean`, which removes the target tree.
         shell: bash
         run: |
           set -euo pipefail
           src="$BUILD_DIR/${PKG}-${UPSTREAM_VERSION}"
           cd "$src"
+          # The orig tarball is the only thing Launchpad receives; if vendor/
+          # is not in it, the upload silently degrades to a network build and
+          # fails on the buildds.
+          grep -q "^${PKG}-${UPSTREAM_VERSION}/tauri/src-tauri/vendor/[^/]*/\.cargo-checksum\.json$" \
+            "$BUILD_DIR/orig.listing" || {
+            echo "::error::orig tarball 中没有 tauri/src-tauri/vendor；Launchpad 无法离线构建。"
+            exit 1
+          }
+          # Cargo must really build offline here: this is the mode Launchpad
+          # will use, and the one that regressed when the vendor tree was lost.
           CARGO_NET_OFFLINE=true fakeroot make -f debian/rules build
           test -x "tauri/src-tauri/target/release/${PKG}"
-          echo "offline build OK; Launchpad will reuse this same vendor/ tree."
+          echo "vendored offline build OK; Launchpad will reuse this same vendor/ tree."
+
+      - name: Test the build-mode switch
+        # The same debian/rules also has to build without a vendor tree, for
+        # builders that clone the repository instead of unpacking the orig
+        # tarball (ZGS, plain `git clone` + dpkg-buildpackage). This stub-cargo
+        # test pins that behaviour without needing a Rust toolchain.
+        shell: bash
+        run: scripts/test-build-modes.sh
 
       - name: Build unsigned source package (debuild -S -sa)
         shell: bash
