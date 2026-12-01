@@ -94,6 +94,31 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u al
 npm run tauri build
 ```
 
+## Debian 打包
+
+仓库内含 `debian/` 目录，可直接用 `dpkg-buildpackage` 构建 `.deb`。前端
+（`tauri/src` 与嵌套的 `tauri/src/lang`）在编译期会被嵌入二进制，因此**必须先拉取
+子模块**；`debian/rules` 检测到它们为空时会自动执行
+`git submodule update --init --recursive`，拉取失败则直接报错，绝不会产出打开就是白屏的包。
+
+Cargo 依赖的取用方式由源码树自身决定，无需手动切换：
+
+| 条件 | 构建方式 | 适用场景 |
+| --- | --- | --- |
+| `tauri/src-tauri/vendor/` 存在且非空 | 生成 `.cargo/config.toml` 指向 vendor，`cargo build --offline`，完全离线 | PPA / Launchpad、发布用 orig 压缩包（由 `scripts/export-orig-tarball.sh` 生成） |
+| 没有 `vendor/`（或为空目录） | 普通 `cargo build --locked`，从 crates.io 取依赖 | 直接 `git clone` 后的构建，例如 ZGS 的 apt 仓库构建机 |
+
+```bash
+# 普通 clone 构建：自动走联网模式
+dpkg-buildpackage -b -us -uc
+
+# 需要完全可离线的源码包时，先产出带 vendor/ 的 orig 压缩包
+scripts/export-orig-tarball.sh 0.3.4
+```
+
+`scripts/test-build-modes.sh` 用桩 `cargo` 校验上述两种模式与前端守卫，
+无需 Rust 工具链和网络，PPA 工作流会自动运行它。
+
 ## 相关项目
 
 - [Win12 Online](https://github.com/win12-online/win12)：Win12 网页版主项目

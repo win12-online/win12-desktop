@@ -1,3 +1,12 @@
+win12-desktop (0.3.4-1~ubuntu26.04.1) resolute; urgency=medium
+
+  * 同步上游 0.3.4（语言表更新、扫雷修复、keyCode 兼容性改进）
+  * 修复 debian/rules 无条件 --offline 导致没有 vendor/ 的构建失败：
+    存在 tauri/src-tauri/vendor 时离线构建，否则联网从 crates.io 构建
+  * 新增 scripts/test-build-modes.sh 并用桩 cargo 固化两种构建模式
+
+ -- Oliver Lin <oliver@liuxiaozhen.dev>  Wed, 02 Dec 2026 02:10:00 +0800
+
 win12-desktop (0.3.3-1~ubuntu26.04.1) resolute; urgency=medium
 
   * 修复：移除 AI 聊天错误提示，更新 Copilot 的点击处理程序
